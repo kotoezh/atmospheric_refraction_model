@@ -66,7 +66,7 @@
 
         .output-container {
             display: grid;
-            grid-template-columns: 1fr 120px;
+            grid-template-columns: 1fr 120px 120px;
             gap: 20px;
             height: 500px;
         }
@@ -94,7 +94,7 @@
             height: 100%;
         }
 
-        #observerView {
+        #observerView, #idealView {
             width: 100px;
             height: 400px;
             border: 1px solid #ccc;
@@ -183,6 +183,12 @@
                 <canvas id="observerView" width="10" height="100"></canvas>
             </div>
         </div>
+        <div class="canvas-wrapper">
+            <div class="canvas-header">Ideal View (Vacuum)</div>
+            <div style="flex-grow:1; display:flex; align-items:center; justify-content:center;">
+                <canvas id="idealView" width="10" height="100"></canvas>
+            </div>
+        </div>
     </div>
 
     <script>
@@ -235,6 +241,45 @@
 
             drawRayGraph(rays, dist, hObs, hObj, hLimit, sCube);
             drawObserverView(rays, fov);
+            drawIdealView(hObs, dist, hObj, fov, sCube);
+        }
+
+        function drawIdealView(hObs, dist, hObj, fov, sCube) {
+            const canvas = document.getElementById('idealView');
+            const ctx = canvas.getContext('2d');
+            const w = canvas.width;
+            const h = canvas.height;
+            ctx.clearRect(0, 0, w, h);
+
+            // In vacuum, the angle of a point at height 'z' and distance 'dist' relative to observer at hObs:
+            // The Earth drops by d^2/2R. So point at height z is at visual height y = z - dist^2/(2R).
+            // Relative to observer at hObs, height difference is (z - dist^2/(2R)) - hObs.
+            // Angle theta = atan2(diff, dist).
+            
+            // We'll iterate through the FOV as in drawObserverView
+            for (let i = 0; i < h; i++) {
+                // Angle of the ray for this pixel (relative to observer's horizontal tangent)
+                const theta = (i / h - 0.5) * fov; 
+                
+                // Solve for intersection of straight line with vertical at 'dist'
+                // Line: y(x) = hObs + x * tan(theta)
+                // Object ground is at y_g = -dist^2 / (2R)
+                // Object height z is relative to y_g: y_obj = y_g + z
+                
+                const y_intersect = hObs + dist * Math.tan(-theta); // -theta because canvas Y is down
+                const y_g = - (dist * dist) / (2 * R);
+                const z = y_intersect - y_g;
+
+                if (z < 0) {
+                    ctx.fillStyle = '#8B4513'; // Ground
+                } else if (z <= hObj) {
+                    const cubeIndex = Math.floor(z / sCube);
+                    ctx.fillStyle = (cubeIndex % 2 === 0) ? 'red' : 'blue';
+                } else {
+                    ctx.fillStyle = '#87CEEB'; // Sky
+                }
+                ctx.fillRect(0, i, w, 1);
+            }
         }
 
         function traceRayNumerical(theta0, hObs, maxDist, hObj, tAir, tWater, kSmooth, hLimit, sCube, stepSize) {
@@ -296,11 +341,13 @@
             const lastPoint = path[path.length - 1];
             if (lastPoint.y <= 0) status = 'ground';
 
-            if (status === 'miss') {
+            if (status === 'miss' || status === 'reached') {
                 const finalPos = path[path.length - 1];
-                if (finalPos.y >= 0 && finalPos.y <= hObj) {
-                    const cubeIndex = Math.floor(finalPos.y / sCube);
-                    status = (cubeIndex % 2 === 0) ? 'hit-red' : 'hit-blue';
+                if (finalPos.x >= maxDist * 0.999) { // Ensure it actually reached the object
+                    if (finalPos.y >= 0 && finalPos.y <= hObj) {
+                        const cubeIndex = Math.floor(finalPos.y / sCube);
+                        status = (cubeIndex % 2 === 0) ? 'hit-red' : 'hit-blue';
+                    }
                 }
             }
 
@@ -378,11 +425,14 @@
 
                 if (alpha * R + dAlpha * R > maxDist) {
                     let dAlpha_target = maxDist / R - alpha;
-                    let L_final = Math.sqrt(r*r + r*r - 2*r*r*Math.cos(dAlpha_target)); // approx
-                    // More precise:
-                    let rTarget = invariant / (n * Math.cos(theta - dAlpha_target)); // very approx
-                    // Let's just interpolate for the path
-                    path.push({ x: maxDist, y: z + (rNext-R-z) * (maxDist/R - alpha)/dAlpha, r: rNext }); // Linear approx
+                    // Linear interpolation of height based on distance
+                    let ratio = (maxDist - currentDist) / (dAlpha * R);
+                    let finalZ = z + (rNext - R - z) * ratio;
+                    
+                    alpha = maxDist / R;
+                    currentDist = maxDist;
+                    path.push({ x: maxDist, y: finalZ, r: R + finalZ });
+                    status = 'reached';
                     break;
                 }
 
@@ -419,11 +469,13 @@
             const lastPoint = path[path.length - 1];
             if (lastPoint.y <= 0) status = 'ground';
 
-            if (status === 'miss') {
+            if (status === 'miss' || status === 'reached') {
                 const finalPos = path[path.length - 1];
-                if (finalPos.y >= 0 && finalPos.y <= hObj) {
-                    const cubeIndex = Math.floor(finalPos.y / sCube);
-                    status = (cubeIndex % 2 === 0) ? 'hit-red' : 'hit-blue';
+                if (finalPos.x >= maxDist * 0.999) { // Ensure it actually reached the object
+                    if (finalPos.y >= 0 && finalPos.y <= hObj) {
+                        const cubeIndex = Math.floor(finalPos.y / sCube);
+                        status = (cubeIndex % 2 === 0) ? 'hit-red' : 'hit-blue';
+                    }
                 }
             }
 
