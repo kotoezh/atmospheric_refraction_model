@@ -167,10 +167,6 @@
                     <label for="kSmooth">Smoothing (K)</label>
                     <input type="number" id="kSmooth" value="0.2" step="0.01">
                 </div>
-                <div class="control-group" title="Maximum height for the simulation. Rays exceeding this height are considered to have entered the 'sky'.">
-                    <label for="hLimit">Sim Limit (m)</label>
-                    <input type="number" id="hLimit" value="50" step="1">
-                </div>
             </div>
 
             <!-- Row 3: Simulation Parameters -->
@@ -183,6 +179,10 @@
                 <div class="control-group" title="Number of rays to trace. Higher counts provide more detailed 'Observer View' images.">
                     <label for="rayCount">Ray Count</label>
                     <input type="number" id="rayCount" value="1000">
+                </div>
+                <div class="control-group" title="Maximum height for the simulation. Rays exceeding this height are considered to have entered the 'sky'.">
+                    <label for="hLimit">Sim Limit (m)</label>
+                    <input type="number" id="hLimit" value="50" step="1">
                 </div>
                 <div class="control-group" title="Ray tracing algorithm selection.">
                     <label for="algoType">Algorithm</label>
