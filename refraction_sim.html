@@ -372,10 +372,10 @@
                 let goingUp = theta > 0;
                 
                 if (theta === 0) {
-                    // If n*r increases with height, the ray can only move up from a peak/valley if invariant <= n_next * r_next
-                    // In standard atmosphere n*r increases with z, so it's usually possible to go up.
-                    // If n_next * r_next < invariant, it's impossible to go up.
-                    goingUp = (getRefractiveIndex(z + 0.001, tAir, tWater, kSmooth) * (r + 0.001) >= invariant);
+                    // In a constant-n layer, any horizontal ray point is a valley (minimum radius).
+                    // Downward curvature in this model occurs only via reflections at layer boundaries
+                    // where n decreases. Within a layer, we must always proceed upward.
+                    goingUp = true;
                 }
 
                 if (goingUp) {
