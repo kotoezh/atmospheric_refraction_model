@@ -226,6 +226,14 @@
             const layerDz = parseFloat(document.getElementById('layerDz').value);
             const algoType = document.getElementById('algoType').value;
 
+            if (algoType === 'numerical') {
+                const estimatedSteps = (dist / stepSize) * rayCount;
+                if (estimatedSteps > 10000000) {
+                    const confirmed = confirm(`Estimated iterations: ${Math.round(estimatedSteps / 1000000)} million. This might freeze your browser. Continue?`);
+                    if (!confirmed) return;
+                }
+            }
+
             const rays = [];
             const angularStep = fov / (rayCount - 1);
             const startAngle = -fov / 2;
@@ -295,7 +303,7 @@
             let currentDist = 0;
             let goingUp = theta0 >= 0;
 
-            for (let step = 0; step < 50000; step++) {
+            for (let step = 0; step < 1000000000; step++) {
                 const dAlpha = Math.atan2(stepSize * Math.cos(theta), r + stepSize * Math.sin(theta));
                 const rNext = Math.sqrt(r * r + stepSize * stepSize + 2 * r * stepSize * Math.sin(theta));
                 
