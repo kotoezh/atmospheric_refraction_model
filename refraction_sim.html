@@ -197,16 +197,15 @@
 
         const rayGraph = document.getElementById('rayGraph');
         const observerView = document.getElementById('observerView');
+        const idealView = document.getElementById('idealView');
         const simulateBtn = document.getElementById('simulateBtn');
 
         function getTemperature(z, tAir, tWater, kSmooth) {
-            // T(z) = T_air + (T_water - T_air) * e^(-k_smooth * z)
             return tAir + (tWater - tAir) * Math.exp(-kSmooth * z);
         }
 
         function getRefractiveIndex(z, tAir, tWater, kSmooth) {
-            const T = getTemperature(z, tAir, tWater, kSmooth);
-            // n(z) = 1 + 10^-6 * (77.6 * P / (T + 273.15))
+            const T = getTemperature(Math.max(0, z), tAir, tWater, kSmooth);
             return 1 + 1e-6 * (77.6 * P / (T + 273.15));
         }
 
@@ -229,7 +228,7 @@
             if (algoType === 'numerical') {
                 const estimatedSteps = (dist / stepSize) * rayCount;
                 if (estimatedSteps > 10000000) {
-                    const confirmed = confirm(`Estimated iterations: ${Math.round(estimatedSteps / 1000000)} million. This might freeze your browser. Continue?`);
+                    const confirmed = confirm(`Estimated iterations: ${Math.round(estimatedSteps / 1000000)} million. Continue?`);
                     if (!confirmed) return;
                 }
             }
@@ -252,332 +251,224 @@
             drawIdealView(hObs, dist, hObj, fov, sCube);
         }
 
-        function drawIdealView(hObs, dist, hObj, fov, sCube) {
-            const canvas = document.getElementById('idealView');
-            const ctx = canvas.getContext('2d');
-            const w = canvas.width;
-            const h = canvas.height;
-            ctx.clearRect(0, 0, w, h);
-
-            // In vacuum, the angle of a point at height 'z' and distance 'dist' relative to observer at hObs:
-            // The Earth drops by d^2/2R. So point at height z is at visual height y = z - dist^2/(2R).
-            // Relative to observer at hObs, height difference is (z - dist^2/(2R)) - hObs.
-            // Angle theta = atan2(diff, dist).
+        function finalizeRay(path, status, maxDist, hObj, sCube, theta, alpha, r, invariant, currentN) {
+            let currentX = path[path.length - 1].x;
             
-            // We'll iterate through the FOV as in drawObserverView
-            for (let i = 0; i < h; i++) {
-                // Angle of the ray for this pixel (relative to observer's horizontal tangent)
-                const theta = (i / h - 0.5) * fov; 
-                
-                // Solve for intersection of straight line with vertical at 'dist'
-                // Line: y(x) = hObs + x * tan(theta)
-                // Object ground is at y_g = -dist^2 / (2R)
-                // Object height z is relative to y_g: y_obj = y_g + z
-                
-                const y_intersect = hObs + dist * Math.tan(-theta); // -theta because canvas Y is down
-                const y_g = - (dist * dist) / (2 * R);
-                const z = y_intersect - y_g;
+            // Fallback for incomplete rays: straight line in sphere
+            if (status !== 'ground' && status !== 'sky' && currentX < maxDist - 1) {
+                while (currentX < maxDist - 0.1) {
+                    let step = Math.min(1000, maxDist - currentX);
+                    
+                    let rNew = Math.sqrt(r*r + step*step + 2*r*step*Math.sin(theta));
+                    let dAlpha = Math.atan2(step * Math.cos(theta), r + step * Math.sin(theta));
+                    
+                    alpha += dAlpha;
+                    currentX = alpha * R;
+                    
+                    // In vacuum/const-n, r*cos(theta) is constant
+                    let cosThetaNew = (r * Math.cos(theta)) / rNew;
+                    theta = (theta >= 0 ? 1 : -1) * Math.acos(Math.min(1.0, cosThetaNew));
+                    r = rNew;
 
-                if (z < 0) {
-                    ctx.fillStyle = '#8B4513'; // Ground
-                } else if (z <= hObj) {
-                    const cubeIndex = Math.floor(z / sCube);
-                    ctx.fillStyle = (cubeIndex % 2 === 0) ? 'red' : 'blue';
-                } else {
-                    ctx.fillStyle = '#87CEEB'; // Sky
+                    let z = r - R;
+                    if (z <= 0) {
+                        path.push({ x: currentX, y: 0, r: R });
+                        status = 'ground'; break;
+                    }
+                    path.push({ x: currentX, y: z, r: r });
                 }
-                ctx.fillRect(0, i, w, 1);
+                if (status !== 'ground') status = 'reached';
             }
+
+            const lastPoint = path[path.length - 1];
+            if (lastPoint.y <= 0.0001) status = 'ground';
+
+            if (status === 'reached' || status === 'miss' || status === 'sky') {
+                if (lastPoint.x >= maxDist * 0.999) {
+                    if (lastPoint.y >= 0 && lastPoint.y <= hObj) {
+                        const cubeIndex = Math.floor(lastPoint.y / sCube);
+                        status = (cubeIndex % 2 === 0) ? 'hit-red' : 'hit-blue';
+                    }
+                }
+            }
+            return { path, status };
         }
 
         function traceRayNumerical(theta0, hObs, maxDist, hObj, tAir, tWater, kSmooth, hLimit, sCube, stepSize) {
             let r = R + hObs;
-            let alpha = 0; // angular distance
-            let theta = theta0; // angle relative to local horizontal
-
+            let alpha = 0;
+            let theta = theta0;
             const n0 = getRefractiveIndex(hObs, tAir, tWater, kSmooth);
             const invariant = n0 * r * Math.cos(theta);
-
             const path = [{ x: 0, y: hObs, r: r }];
-            let status = 'miss'; 
-            let currentDist = 0;
+            let status = 'miss';
             let goingUp = theta0 >= 0;
 
-            for (let step = 0; step < 1000000000; step++) {
+            for (let step = 0; step < 1000000; step++) {
+                // Exact geometric step
                 const dAlpha = Math.atan2(stepSize * Math.cos(theta), r + stepSize * Math.sin(theta));
                 const rNext = Math.sqrt(r * r + stepSize * stepSize + 2 * r * stepSize * Math.sin(theta));
                 
                 r = rNext;
                 alpha += dAlpha;
-                currentDist = alpha * R;
-
-                if (currentDist > maxDist) {
-                    const last = path[path.length - 1];
-                    const ratio = (maxDist - last.x) / (currentDist - last.x);
-                    const finalZ = last.y + (r - R - last.y) * ratio;
-                    path.push({ x: maxDist, y: finalZ, r: R + finalZ });
-                    currentDist = maxDist;
-                    break;
-                }
+                let currentDist = alpha * R;
+                if (currentDist > maxDist) break;
 
                 let z = r - R;
-
-                if (z <= 0) {
+                if (z <= 0.0001) {
                     path.push({ x: currentDist, y: 0, r: R });
-                    status = 'ground';
-                    break;
+                    status = 'ground'; break;
                 }
-                if (z > hLimit) {
+                if (z > hLimit * 3) {
                     path.push({ x: currentDist, y: z, r: r });
-                    status = 'sky';
-                    break;
+                    status = 'sky'; break;
                 }
 
+                // Update theta via Snell
                 const n = getRefractiveIndex(z, tAir, tWater, kSmooth);
                 let cosTheta = invariant / (n * r);
-                
                 if (cosTheta >= 1.0) {
-                    theta = 0;
-                    goingUp = !goingUp;
+                    // Check if actually hits ground instead of turning
+                    if (!goingUp && (invariant / getRefractiveIndex(0, tAir, tWater, kSmooth) < R + 0.01)) {
+                        path.push({ x: currentDist, y: 0, r: R });
+                        status = 'ground'; break;
+                    }
+                    theta = 0; goingUp = true;
                 } else {
                     theta = (goingUp ? 1 : -1) * Math.acos(cosTheta);
                 }
-
                 path.push({ x: currentDist, y: z, r: r });
             }
-
-            const lastPoint = path[path.length - 1];
-            if (lastPoint.y <= 0) status = 'ground';
-
-            if (status === 'miss' || status === 'reached') {
-                const finalPos = path[path.length - 1];
-                if (finalPos.x >= maxDist * 0.999) { // Ensure it actually reached the object
-                    if (finalPos.y >= 0 && finalPos.y <= hObj) {
-                        const cubeIndex = Math.floor(finalPos.y / sCube);
-                        status = (cubeIndex % 2 === 0) ? 'hit-red' : 'hit-blue';
-                    }
-                }
-            }
-
-            return { path, status, theta0 };
+            return finalizeRay(path, status, maxDist, hObj, sCube, theta, alpha, r, invariant, getRefractiveIndex(r-R, tAir, tWater, kSmooth));
         }
 
         function traceRayLayered(theta0, hObs, maxDist, hObj, tAir, tWater, kSmooth, hLimit, sCube, layerDz) {
             let r = R + hObs;
             let alpha = 0; 
             let theta = theta0; 
-
             let z = hObs;
             let n = getRefractiveIndex(z, tAir, tWater, kSmooth);
             const invariant = n * r * Math.cos(theta);
-
             const path = [{ x: 0, y: hObs, r: r }];
             let status = 'miss';
-            let currentDist = 0;
+            let goingUp = theta0 >= 0;
 
-            for (let step = 0; step < 10000; step++) {
-                let rNext;
-                let goingUp = theta > 0;
+            for (let step = 0; step < 50000; step++) {
+                if (Math.abs(theta) < 1e-11) goingUp = true;
                 
-                if (theta === 0) {
-                    // Small perturbation to determine direction
-                    goingUp = (getRefractiveIndex(z + 0.001, tAir, tWater, kSmooth) * (r + 0.001) < invariant);
-                }
-
-                if (goingUp) {
-                    rNext = Math.floor(z / layerDz + 1.00001) * layerDz + R;
-                } else {
-                    rNext = Math.ceil(z / layerDz - 1.00001) * layerDz + R;
-                }
-
-                // Check intersection with Earth surface R explicitly if moving down
-                let rGround = R;
-                let hitGround = false;
+                let layerIdx = Math.floor(z / layerDz + (goingUp ? 1e-8 : -1e-8));
+                let zMid = (layerIdx + 0.5) * layerDz;
+                let nLayer = getRefractiveIndex(zMid, tAir, tWater, kSmooth);
                 
-                let cosThetaNext = invariant / (n * rNext);
+                let rNext = (goingUp ? (layerIdx + 1) : layerIdx) * layerDz + R;
+                let constLayer = r * Math.cos(theta); // within constant-n layer
+                let cosThetaNext = constLayer / rNext;
 
-                if (cosThetaNext > 1.0) {
-                    // Turning point reached before rNext
-                    let rPeak = invariant / n;
+                if (cosThetaNext > 1.0 || rNext < R) {
+                    // Turning point or ground hit in layer
+                    let rPeak = constLayer;
+                    if (rPeak <= R + 0.001) {
+                        let b = 2 * r * Math.sin(theta);
+                        let c = r * r - R * R;
+                        let L = (-b - Math.sqrt(Math.max(0, b * b - 4 * c))) / 2;
+                        alpha += Math.acos(Math.max(-1, Math.min(1, (r * r + R * R - L * L) / (2 * r * R))));
+                        path.push({ x: alpha * R, y: 0, r: R });
+                        status = 'ground'; break;
+                    }
                     let b = 2 * r * Math.sin(theta);
                     let c = r * r - rPeak * rPeak;
-                    let L = -b / 2; // Tangent point
-                    
-                    let dAlpha = Math.acos((r * r + rPeak * rPeak - L * L) / (2 * r * rPeak));
-                    if (isNaN(dAlpha)) dAlpha = 0;
-
-                    alpha += dAlpha;
-                    r = rPeak;
-                    z = r - R;
-                    theta = 0; 
-                    
-                    currentDist = alpha * R;
-                    if (z <= 0.001) { hitGround = true; z = 0; r = R; }
-                    path.push({ x: currentDist, y: z, r: r });
-                    
-                    if (hitGround) { status = 'ground'; break; }
-                    if (currentDist > maxDist) break;
+                    let L = -b / 2;
+                    alpha += Math.acos(Math.max(-1, Math.min(1, (r * r + rPeak * rPeak - L * L) / (2 * r * rPeak))));
+                    r = rPeak; z = r - R; theta = 0; goingUp = true;
+                    path.push({ x: alpha * R, y: z, r: r });
+                    if (alpha * R >= maxDist) break;
                     continue; 
                 }
 
-                // Calculate L to rNext
                 let b = 2 * r * Math.sin(theta);
                 let c = r * r - rNext * rNext;
                 let det = Math.max(0, b * b - 4 * c);
-                // If going down (r > rNext), we hit the first intersection: (-b - sqrt(det))/2
-                // If going up (r < rNext), we hit the first intersection: (-b + sqrt(det))/2
-                let L = (rNext < r) ? (-b - Math.sqrt(det)) / 2 : (-b + Math.sqrt(det)) / 2;
-                
-                let dAlpha = Math.acos((r * r + rNext * rNext - L * L) / (2 * r * rNext));
-                if (isNaN(dAlpha)) dAlpha = L / r;
+                let L = goingUp ? (-b + Math.sqrt(det)) / 2 : (-b - Math.sqrt(det)) / 2;
+                let dAlpha = Math.acos(Math.max(-1, Math.min(1, (r * r + rNext * rNext - L * L) / (2 * r * rNext))));
 
-                if (alpha * R + dAlpha * R > maxDist) {
-                    let dAlpha_target = maxDist / R - alpha;
-                    // Linear interpolation of height based on distance
-                    let ratio = (maxDist - currentDist) / (dAlpha * R);
-                    let finalZ = z + (rNext - R - z) * ratio;
-                    
-                    alpha = maxDist / R;
-                    currentDist = maxDist;
-                    path.push({ x: maxDist, y: finalZ, r: R + finalZ });
-                    status = 'reached';
-                    break;
+                if ((alpha + dAlpha) * R > maxDist) break;
+
+                // Subdivide for visualization smoothness
+                const visualSubStep = 500;
+                if (dAlpha * R > visualSubStep) {
+                    let sc = Math.ceil(dAlpha * R / visualSubStep);
+                    for(let s=1; s<sc; s++) {
+                        let sa = (dAlpha * s) / sc;
+                        let sr = constLayer / Math.cos(theta + (goingUp?1:-1)*sa);
+                        path.push({ x: (alpha + sa) * R, y: sr - R, r: sr });
+                    }
                 }
 
                 alpha += dAlpha;
-                r = rNext;
-                z = r - R;
-                currentDist = alpha * R;
+                r = rNext; z = r - R;
+                path.push({ x: alpha * R, y: z, r: r });
 
-                if (z <= 0.0001) {
-                    path.push({ x: currentDist, y: 0, r: R });
-                    status = 'ground';
-                    break;
-                }
-                if (z > hLimit) {
-                    path.push({ x: currentDist, y: z, r: r });
-                    status = 'sky';
-                    break;
-                }
-
-                // Refraction at boundary
-                let n_old = n;
-                n = getRefractiveIndex(z, tAir, tWater, kSmooth);
-                let cosThetaExt = invariant / (n * r);
+                // Refraction at boundary using global invariant
+                let nextLayerIdx = layerIdx + (goingUp ? 1 : -1);
+                let nNext = getRefractiveIndex((nextLayerIdx + 0.5) * layerDz, tAir, tWater, kSmooth);
+                let cosThetaExt = invariant / (nNext * r);
                 if (cosThetaExt > 1.0) {
-                    theta = -theta;
-                    n = n_old;
+                    theta = -theta; goingUp = !goingUp;
                 } else {
-                    theta = (goingUp ? 1 : -1) * Math.acos(cosThetaExt);
-                }
-
-                path.push({ x: currentDist, y: z, r: r });
-            }
-
-            const lastPoint = path[path.length - 1];
-            if (lastPoint.y <= 0) status = 'ground';
-
-            if (status === 'miss' || status === 'reached') {
-                const finalPos = path[path.length - 1];
-                if (finalPos.x >= maxDist * 0.999) { // Ensure it actually reached the object
-                    if (finalPos.y >= 0 && finalPos.y <= hObj) {
-                        const cubeIndex = Math.floor(finalPos.y / sCube);
-                        status = (cubeIndex % 2 === 0) ? 'hit-red' : 'hit-blue';
-                    }
+                    theta = (goingUp ? 1 : -1) * Math.acos(Math.min(1.0, cosThetaExt));
                 }
             }
-
-            return { path, status, theta0 };
+            return finalizeRay(path, status, maxDist, hObj, sCube, theta, alpha, r, invariant, getRefractiveIndex(r-R, tAir, tWater, kSmooth));
         }
 
         function drawRayGraph(rays, dist, hObs, hObj, hLimit, sCube) {
             const ctx = rayGraph.getContext('2d');
             const width = rayGraph.clientWidth;
             const height = rayGraph.clientHeight;
-            rayGraph.width = width;
-            rayGraph.height = height;
-
+            rayGraph.width = width; rayGraph.height = height;
             ctx.clearRect(0, 0, width, height);
-
             const padding = 40;
             const graphWidth = width - 2 * padding;
             const graphHeight = height - 2 * padding;
-
             const maxH = Math.max(hObs, hObj, hLimit);
-            const minH = - (dist * dist) / (2 * R); // Approx ground drop at max dist
-
+            const minH = - (dist * dist) / (2 * R);
             function worldToCanvas(x, y) {
-                // x is dist in meters, y is height relative to observer's horizontal tangent
-                // To show Earth curvature, we'll plot y relative to a flat line, 
-                // but the ground itself will be y_ground = -x^2 / 2R
-                
-                // Scale x
                 const cx = padding + (x / dist) * graphWidth;
-                // Scale y. We want to show heights from minH to maxH
                 const cy = height - padding - ((y - minH) / (maxH - minH)) * graphHeight;
                 return { cx, cy };
             }
-
-            // Draw Ground (Curved)
-            ctx.beginPath();
-            ctx.strokeStyle = '#8B4513';
-            ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.strokeStyle = '#8B4513'; ctx.lineWidth = 2;
             for (let d = 0; d <= dist; d += dist / 100) {
-                const gH = - (d * d) / (2 * R);
-                const p = worldToCanvas(d, gH);
-                if (d === 0) ctx.moveTo(p.cx, p.cy);
-                else ctx.lineTo(p.cx, p.cy);
+                const p = worldToCanvas(d, - (d * d) / (2 * R));
+                if (d === 0) ctx.moveTo(p.cx, p.cy); else ctx.lineTo(p.cx, p.cy);
             }
             ctx.stroke();
-
-            // Draw Object
             const objX = dist;
             for (let h = 0; h < hObj; h += sCube) {
-                const hNext = Math.min(h + sCube, hObj);
                 const gH = - (objX * objX) / (2 * R);
                 const p1 = worldToCanvas(objX, gH + h);
-                const p2 = worldToCanvas(objX, gH + hNext);
-                
-                ctx.beginPath();
-                ctx.strokeStyle = (Math.floor(h / sCube) % 2 === 0) ? 'red' : 'blue';
-                ctx.lineWidth = 4;
-                ctx.moveTo(p1.cx, p1.cy);
-                ctx.lineTo(p2.cx, p2.cy);
-                ctx.stroke();
+                const p2 = worldToCanvas(objX, gH + Math.min(h + sCube, hObj));
+                ctx.beginPath(); ctx.strokeStyle = (Math.floor(h / sCube) % 2 === 0) ? 'red' : 'blue';
+                ctx.lineWidth = 4; ctx.moveTo(p1.cx, p1.cy); ctx.lineTo(p2.cx, p2.cy); ctx.stroke();
             }
-
-            // Draw Rays
             rays.forEach(ray => {
                 ctx.beginPath();
                 if (ray.status === 'hit-red') ctx.strokeStyle = 'rgba(255, 0, 0, 0.6)';
                 else if (ray.status === 'hit-blue') ctx.strokeStyle = 'rgba(0, 0, 255, 0.6)';
-                else if (ray.status === 'ground') ctx.strokeStyle = 'rgba(139, 69, 19, 0.4)'; // Brown
-                else ctx.strokeStyle = 'rgba(135, 206, 235, 0.4)'; // Sky (Light Blue)
-                
+                else if (ray.status === 'ground') ctx.strokeStyle = 'rgba(139, 69, 19, 0.4)';
+                else ctx.strokeStyle = 'rgba(135, 206, 235, 0.4)';
                 ctx.lineWidth = 1;
                 ray.path.forEach((pos, i) => {
-                    // Height in path is z (height above surface)
-                    // We need to convert z to height relative to observer's tangent
                     const visualY = pos.y - (pos.x * pos.x) / (2 * R);
                     const p = worldToCanvas(pos.x, visualY);
-                    if (i === 0) ctx.moveTo(p.cx, p.cy);
-                    else ctx.lineTo(p.cx, p.cy);
+                    if (i === 0) ctx.moveTo(p.cx, p.cy); else ctx.lineTo(p.cx, p.cy);
                 });
                 ctx.stroke();
             });
-
-            // Axes
-            ctx.strokeStyle = '#aaa';
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.moveTo(padding, height - padding);
-            ctx.lineTo(width - padding, height - padding);
-            ctx.moveTo(padding, padding);
-            ctx.lineTo(padding, height - padding);
-            ctx.stroke();
-
-            ctx.fillStyle = '#666';
-            ctx.font = '10px Arial';
+            ctx.strokeStyle = '#aaa'; ctx.lineWidth = 1; ctx.beginPath();
+            ctx.moveTo(padding, height - padding); ctx.lineTo(width - padding, height - padding);
+            ctx.moveTo(padding, padding); ctx.lineTo(padding, height - padding); ctx.stroke();
+            ctx.fillStyle = '#666'; ctx.font = '10px Arial';
             ctx.fillText('0 km', padding, height - padding + 15);
             ctx.fillText((dist / 1000).toFixed(1) + ' km', width - padding - 30, height - padding + 15);
             ctx.fillText(maxH.toFixed(0) + ' m', 5, padding);
@@ -585,27 +476,36 @@
 
         function drawObserverView(rays, fov) {
             const ctx = observerView.getContext('2d');
-            const w = observerView.width;
-            const h = observerView.height;
+            const w = observerView.width; const h = observerView.height;
             ctx.clearRect(0, 0, w, h);
-
-            // rays are sorted by angle already
             const pixelHeight = h / rays.length;
-            
             rays.forEach((ray, i) => {
                 if (ray.status === 'hit-red') ctx.fillStyle = 'red';
                 else if (ray.status === 'hit-blue') ctx.fillStyle = 'blue';
                 else if (ray.status === 'ground') ctx.fillStyle = '#8B4513';
-                else ctx.fillStyle = '#87CEEB'; // Sky
-
-                // Draw from bottom up as theta increases
+                else ctx.fillStyle = '#87CEEB';
                 ctx.fillRect(0, h - (i + 1) * pixelHeight, w, pixelHeight + 1);
             });
         }
 
-        simulateBtn.addEventListener('click', simulate);
+        function drawIdealView(hObs, dist, hObj, fov, sCube) {
+            const canvas = document.getElementById('idealView');
+            const ctx = canvas.getContext('2d');
+            const w = canvas.width; const h = canvas.height;
+            ctx.clearRect(0, 0, w, h);
+            for (let i = 0; i < h; i++) {
+                const theta = (i / h - 0.5) * fov; 
+                const y_intersect = hObs + dist * Math.tan(-theta);
+                const y_g = - (dist * dist) / (2 * R);
+                const z = y_intersect - y_g;
+                if (z < 0.001) ctx.fillStyle = '#8B4513';
+                else if (z <= hObj) ctx.fillStyle = (Math.floor(z / sCube) % 2 === 0) ? 'red' : 'blue';
+                else ctx.fillStyle = '#87CEEB';
+                ctx.fillRect(0, i, w, 1);
+            }
+        }
 
-        // Initial simulation
+        simulateBtn.addEventListener('click', simulate);
         simulate();
     </script>
 </body>
