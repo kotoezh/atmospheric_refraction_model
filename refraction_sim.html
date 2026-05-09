@@ -309,8 +309,8 @@
 
         function traceRayLayered(theta0, hObs, maxDist, hObj, tAir, tWater, kSmooth, hLimit, sCube, layerDz) {
             let r = R + hObs;
-            let alpha = 0; // cumulative angular distance
-            let theta = theta0; // angle relative to local horizontal *inside* the current layer
+            let alpha = 0; 
+            let theta = theta0; 
 
             let z = hObs;
             let n = getRefractiveIndex(z, tAir, tWater, kSmooth);
@@ -321,89 +321,68 @@
             let currentDist = 0;
 
             for (let step = 0; step < 10000; step++) {
-                // Determine target radius (next boundary)
-                let goingUp = theta > 0;
                 let rNext;
+                let goingUp = theta > 0;
                 
                 if (theta === 0) {
-                    // This is a singular case. Theoretically, the ray stays in the layer 
-                    // or we must perturb it. We'll treat it as slightly going in direction of curvature change.
-                    // For now, let's assume it moves to the nearest boundary.
-                    goingUp = (n * r < invariant) ? true : false; 
+                    // Small perturbation to determine direction
+                    goingUp = (getRefractiveIndex(z + 0.001, tAir, tWater, kSmooth) * (r + 0.001) < invariant);
                 }
 
                 if (goingUp) {
-                    rNext = Math.floor(z / layerDz + 1.000001) * layerDz + R;
+                    rNext = Math.floor(z / layerDz + 1.00001) * layerDz + R;
                 } else {
-                    rNext = Math.ceil(z / layerDz - 1.000001) * layerDz + R;
+                    rNext = Math.ceil(z / layerDz - 1.00001) * layerDz + R;
                 }
 
-                // Check for turning point within the current layer (n*r is not monotonic generally, but here it is)
-                // Spherical Snell: n*r*cos(theta) = inv. Min r reached when cos(theta)=1 => r_min = inv/n
-                // Since n increases as z decreases, n*r behavior is complex.
+                // Check intersection with Earth surface R explicitly if moving down
+                let rGround = R;
+                let hitGround = false;
                 
-                // Solve for intersection with rNext circle:
-                // n * r * cos(theta) = inv
-                // At rNext, the angle theta_next (inside the same layer) satisfies:
-                // n * rNext * cos(theta_next) = inv
                 let cosThetaNext = invariant / (n * rNext);
 
                 if (cosThetaNext > 1.0) {
                     // Turning point reached before rNext
-                    // Intersection at r_peak = inv / n
                     let rPeak = invariant / n;
-                    
-                    // Distance to peak: law of cosines in triangle (Center, Start, Peak)
-                    // rPeak^2 = r^2 + L^2 - 2*r*L*cos(phi), where phi = 90 + theta
-                    // rPeak^2 = r^2 + L^2 + 2*r*L*sin(theta)
-                    // L^2 + (2*r*sin(theta))*L + (r^2 - rPeak^2) = 0
                     let b = 2 * r * Math.sin(theta);
                     let c = r * r - rPeak * rPeak;
-                    let det = b * b - 4 * c;
-                    let L = (-b + Math.sqrt(Math.max(0, det))) / 2;
+                    let L = -b / 2; // Tangent point
                     
-                    // Angular distance dAlpha
-                    // cos(dAlpha) = (r^2 + rPeak^2 - L^2) / (2 * r * rPeak)
                     let dAlpha = Math.acos((r * r + rPeak * rPeak - L * L) / (2 * r * rPeak));
-                    
+                    if (isNaN(dAlpha)) dAlpha = 0;
+
                     alpha += dAlpha;
                     r = rPeak;
                     z = r - R;
-                    theta = 0; // Peak
+                    theta = 0; 
                     
                     currentDist = alpha * R;
-                    
-                    if (z <= 0) {
-                        path.push({ x: currentDist, y: 0, r: R });
-                        status = 'ground';
-                        break;
-                    }
-
+                    if (z <= 0.001) { hitGround = true; z = 0; r = R; }
                     path.push({ x: currentDist, y: z, r: r });
                     
+                    if (hitGround) { status = 'ground'; break; }
                     if (currentDist > maxDist) break;
-                    continue; // Re-evaluate from peak
+                    continue; 
                 }
 
-                // Legitimate intersection with rNext
+                // Calculate L to rNext
                 let b = 2 * r * Math.sin(theta);
                 let c = r * r - rNext * rNext;
-                let det = b * b - 4 * c;
-                let L = (-b + Math.sqrt(Math.max(0, det))) / 2;
+                let det = Math.max(0, b * b - 4 * c);
+                // If going down (r > rNext), we hit the first intersection: (-b - sqrt(det))/2
+                // If going up (r < rNext), we hit the first intersection: (-b + sqrt(det))/2
+                let L = (rNext < r) ? (-b - Math.sqrt(det)) / 2 : (-b + Math.sqrt(det)) / 2;
                 
                 let dAlpha = Math.acos((r * r + rNext * rNext - L * L) / (2 * r * rNext));
-                
+                if (isNaN(dAlpha)) dAlpha = L / r;
+
                 if (alpha * R + dAlpha * R > maxDist) {
-                    // Truncate to maxDist
-                    let L_max = (maxDist/R - alpha) * R; // approximation for small dAlpha
-                    // More precise L for maxDist (arc length)
                     let dAlpha_target = maxDist / R - alpha;
-                    // r_target^2 = r^2 + L^2 + 2rL sin(theta)
-                    // We also have dAlpha relation. For small steps:
-                    let rTarget = Math.sqrt(r*r + L_max*L_max + 2*r*L_max*Math.sin(theta));
-                    
-                    alpha = maxDist / R;
-                    path.push({ x: maxDist, y: rTarget - R, r: rTarget });
+                    let L_final = Math.sqrt(r*r + r*r - 2*r*r*Math.cos(dAlpha_target)); // approx
+                    // More precise:
+                    let rTarget = invariant / (n * Math.cos(theta - dAlpha_target)); // very approx
+                    // Let's just interpolate for the path
+                    path.push({ x: maxDist, y: z + (rNext-R-z) * (maxDist/R - alpha)/dAlpha, r: rNext }); // Linear approx
                     break;
                 }
 
@@ -412,7 +391,7 @@
                 z = r - R;
                 currentDist = alpha * R;
 
-                if (z <= 0) {
+                if (z <= 0.0001) {
                     path.push({ x: currentDist, y: 0, r: R });
                     status = 'ground';
                     break;
@@ -426,13 +405,10 @@
                 // Refraction at boundary
                 let n_old = n;
                 n = getRefractiveIndex(z, tAir, tWater, kSmooth);
-                // n_old * r * cos(theta_internal) = invariant
-                // n_new * r * cos(theta_external) = invariant
                 let cosThetaExt = invariant / (n * r);
                 if (cosThetaExt > 1.0) {
-                    // Total internal reflection at boundary (rare for atmosphere but possible)
                     theta = -theta;
-                    n = n_old; // Stay in old layer properties
+                    n = n_old;
                 } else {
                     theta = (goingUp ? 1 : -1) * Math.acos(cosThetaExt);
                 }
