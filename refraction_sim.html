@@ -150,6 +150,11 @@
                 <input type="number" id="hLimit" value="50" step="1">
             </div>
 
+            <div class="control-group">
+                <label for="stepSize">Step Size (m)</label>
+                <input type="number" id="stepSize" value="20" step="1">
+            </div>
+
             <button id="simulateBtn">Simulate</button>
         </div>
     </div>
@@ -198,6 +203,7 @@
             const tWater = parseFloat(document.getElementById('tWater').value);
             const kSmooth = parseFloat(document.getElementById('kSmooth').value);
             const hLimit = parseFloat(document.getElementById('hLimit').value);
+            const stepSize = parseFloat(document.getElementById('stepSize').value);
 
             const rays = [];
             const angularStep = fov / (rayCount - 1);
@@ -205,14 +211,14 @@
 
             for (let i = 0; i < rayCount; i++) {
                 const theta0 = startAngle + i * angularStep;
-                rays.push(traceRay(theta0, hObs, dist, hObj, tAir, tWater, kSmooth, hLimit, sCube));
+                rays.push(traceRay(theta0, hObs, dist, hObj, tAir, tWater, kSmooth, hLimit, sCube, stepSize));
             }
 
             drawRayGraph(rays, dist, hObs, hObj, hLimit, sCube);
             drawObserverView(rays, fov);
         }
 
-        function traceRay(theta0, hObs, maxDist, hObj, tAir, tWater, kSmooth, hLimit, sCube) {
+        function traceRay(theta0, hObs, maxDist, hObj, tAir, tWater, kSmooth, hLimit, sCube, stepSize) {
             let r = R + hObs;
             let alpha = 0; // angular distance
             let theta = theta0; // angle relative to local horizontal
@@ -221,21 +227,22 @@
             const invariant = n0 * r * Math.cos(theta);
 
             const path = [{ x: 0, y: hObs, r: r }];
-            const stepSize = 20; // meters along arc
             let status = 'miss'; 
             let currentDist = 0;
             let goingUp = theta0 >= 0;
 
-            // To avoid infinite loops or issues at the peak, we track if we just flipped
-            let lastR = r;
-
-            for (let step = 0; step < 10000; step++) { // Safety limit
-                const dAlpha = stepSize / r;
+            for (let step = 0; step < 50000; step++) { // Increased safety limit for small steps
+                // Geometric update: moving stepSize in direction theta
+                // relative to local horizontal (90 deg from radius)
+                const dAlpha = Math.atan2(stepSize * Math.cos(theta), r + stepSize * Math.sin(theta));
+                const rNext = Math.sqrt(r * r + stepSize * stepSize + 2 * r * stepSize * Math.sin(theta));
+                
+                r = rNext;
                 alpha += dAlpha;
                 currentDist = alpha * R;
 
                 if (currentDist > maxDist) {
-                    // Linear interpolation to find height at exact maxDist
+                    // Truncate to exact maxDist
                     const last = path[path.length - 1];
                     const ratio = (maxDist - last.x) / (currentDist - last.x);
                     const finalZ = last.y + (r - R - last.y) * ratio;
@@ -244,9 +251,6 @@
                     break;
                 }
 
-                // Update r
-                let dr = stepSize * Math.sin(theta);
-                r += dr;
                 let z = r - R;
 
                 if (z <= 0) {
@@ -264,7 +268,7 @@
                 let cosTheta = invariant / (n * r);
                 
                 if (cosTheta >= 1.0) {
-                    // Ray reached a turning point
+                    // Turning point reached
                     theta = 0;
                     goingUp = !goingUp;
                 } else {
@@ -272,7 +276,6 @@
                 }
 
                 path.push({ x: currentDist, y: z, r: r });
-                lastR = r;
             }
 
             if (status === 'miss') {
