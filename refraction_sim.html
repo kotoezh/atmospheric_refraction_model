@@ -151,8 +151,21 @@
             </div>
 
             <div class="control-group">
-                <label for="stepSize">Step Size (m)</label>
+                <label for="stepSize">Numerical Step (m)</label>
                 <input type="number" id="stepSize" value="20" step="1">
+            </div>
+
+            <div class="control-group">
+                <label for="layerDz">Layer Height (dz, m)</label>
+                <input type="number" id="layerDz" value="0.5" step="0.1">
+            </div>
+
+            <div class="control-group">
+                <label for="algoType">Algorithm</label>
+                <select id="algoType">
+                    <option value="numerical">Numerical (Step-based)</option>
+                    <option value="analytical">Analytical (Layered)</option>
+                </select>
             </div>
 
             <button id="simulateBtn">Simulate</button>
@@ -204,6 +217,8 @@
             const kSmooth = parseFloat(document.getElementById('kSmooth').value);
             const hLimit = parseFloat(document.getElementById('hLimit').value);
             const stepSize = parseFloat(document.getElementById('stepSize').value);
+            const layerDz = parseFloat(document.getElementById('layerDz').value);
+            const algoType = document.getElementById('algoType').value;
 
             const rays = [];
             const angularStep = fov / (rayCount - 1);
@@ -211,14 +226,18 @@
 
             for (let i = 0; i < rayCount; i++) {
                 const theta0 = startAngle + i * angularStep;
-                rays.push(traceRay(theta0, hObs, dist, hObj, tAir, tWater, kSmooth, hLimit, sCube, stepSize));
+                if (algoType === 'numerical') {
+                    rays.push(traceRayNumerical(theta0, hObs, dist, hObj, tAir, tWater, kSmooth, hLimit, sCube, stepSize));
+                } else {
+                    rays.push(traceRayLayered(theta0, hObs, dist, hObj, tAir, tWater, kSmooth, hLimit, sCube, layerDz));
+                }
             }
 
             drawRayGraph(rays, dist, hObs, hObj, hLimit, sCube);
             drawObserverView(rays, fov);
         }
 
-        function traceRay(theta0, hObs, maxDist, hObj, tAir, tWater, kSmooth, hLimit, sCube, stepSize) {
+        function traceRayNumerical(theta0, hObs, maxDist, hObj, tAir, tWater, kSmooth, hLimit, sCube, stepSize) {
             let r = R + hObs;
             let alpha = 0; // angular distance
             let theta = theta0; // angle relative to local horizontal
@@ -231,9 +250,7 @@
             let currentDist = 0;
             let goingUp = theta0 >= 0;
 
-            for (let step = 0; step < 50000; step++) { // Increased safety limit for small steps
-                // Geometric update: moving stepSize in direction theta
-                // relative to local horizontal (90 deg from radius)
+            for (let step = 0; step < 50000; step++) {
                 const dAlpha = Math.atan2(stepSize * Math.cos(theta), r + stepSize * Math.sin(theta));
                 const rNext = Math.sqrt(r * r + stepSize * stepSize + 2 * r * stepSize * Math.sin(theta));
                 
@@ -242,7 +259,6 @@
                 currentDist = alpha * R;
 
                 if (currentDist > maxDist) {
-                    // Truncate to exact maxDist
                     const last = path[path.length - 1];
                     const ratio = (maxDist - last.x) / (currentDist - last.x);
                     const finalZ = last.y + (r - R - last.y) * ratio;
@@ -260,7 +276,7 @@
                 }
                 if (z > hLimit) {
                     path.push({ x: currentDist, y: z, r: r });
-                    status = 'limit';
+                    status = 'sky';
                     break;
                 }
 
@@ -268,7 +284,6 @@
                 let cosTheta = invariant / (n * r);
                 
                 if (cosTheta >= 1.0) {
-                    // Turning point reached
                     theta = 0;
                     goingUp = !goingUp;
                 } else {
@@ -277,6 +292,156 @@
 
                 path.push({ x: currentDist, y: z, r: r });
             }
+
+            const lastPoint = path[path.length - 1];
+            if (lastPoint.y <= 0) status = 'ground';
+
+            if (status === 'miss') {
+                const finalPos = path[path.length - 1];
+                if (finalPos.y >= 0 && finalPos.y <= hObj) {
+                    const cubeIndex = Math.floor(finalPos.y / sCube);
+                    status = (cubeIndex % 2 === 0) ? 'hit-red' : 'hit-blue';
+                }
+            }
+
+            return { path, status, theta0 };
+        }
+
+        function traceRayLayered(theta0, hObs, maxDist, hObj, tAir, tWater, kSmooth, hLimit, sCube, layerDz) {
+            let r = R + hObs;
+            let alpha = 0; // cumulative angular distance
+            let theta = theta0; // angle relative to local horizontal *inside* the current layer
+
+            let z = hObs;
+            let n = getRefractiveIndex(z, tAir, tWater, kSmooth);
+            const invariant = n * r * Math.cos(theta);
+
+            const path = [{ x: 0, y: hObs, r: r }];
+            let status = 'miss';
+            let currentDist = 0;
+
+            for (let step = 0; step < 10000; step++) {
+                // Determine target radius (next boundary)
+                let goingUp = theta > 0;
+                let rNext;
+                
+                if (theta === 0) {
+                    // This is a singular case. Theoretically, the ray stays in the layer 
+                    // or we must perturb it. We'll treat it as slightly going in direction of curvature change.
+                    // For now, let's assume it moves to the nearest boundary.
+                    goingUp = (n * r < invariant) ? true : false; 
+                }
+
+                if (goingUp) {
+                    rNext = Math.floor(z / layerDz + 1.000001) * layerDz + R;
+                } else {
+                    rNext = Math.ceil(z / layerDz - 1.000001) * layerDz + R;
+                }
+
+                // Check for turning point within the current layer (n*r is not monotonic generally, but here it is)
+                // Spherical Snell: n*r*cos(theta) = inv. Min r reached when cos(theta)=1 => r_min = inv/n
+                // Since n increases as z decreases, n*r behavior is complex.
+                
+                // Solve for intersection with rNext circle:
+                // n * r * cos(theta) = inv
+                // At rNext, the angle theta_next (inside the same layer) satisfies:
+                // n * rNext * cos(theta_next) = inv
+                let cosThetaNext = invariant / (n * rNext);
+
+                if (cosThetaNext > 1.0) {
+                    // Turning point reached before rNext
+                    // Intersection at r_peak = inv / n
+                    let rPeak = invariant / n;
+                    
+                    // Distance to peak: law of cosines in triangle (Center, Start, Peak)
+                    // rPeak^2 = r^2 + L^2 - 2*r*L*cos(phi), where phi = 90 + theta
+                    // rPeak^2 = r^2 + L^2 + 2*r*L*sin(theta)
+                    // L^2 + (2*r*sin(theta))*L + (r^2 - rPeak^2) = 0
+                    let b = 2 * r * Math.sin(theta);
+                    let c = r * r - rPeak * rPeak;
+                    let det = b * b - 4 * c;
+                    let L = (-b + Math.sqrt(Math.max(0, det))) / 2;
+                    
+                    // Angular distance dAlpha
+                    // cos(dAlpha) = (r^2 + rPeak^2 - L^2) / (2 * r * rPeak)
+                    let dAlpha = Math.acos((r * r + rPeak * rPeak - L * L) / (2 * r * rPeak));
+                    
+                    alpha += dAlpha;
+                    r = rPeak;
+                    z = r - R;
+                    theta = 0; // Peak
+                    
+                    currentDist = alpha * R;
+                    
+                    if (z <= 0) {
+                        path.push({ x: currentDist, y: 0, r: R });
+                        status = 'ground';
+                        break;
+                    }
+
+                    path.push({ x: currentDist, y: z, r: r });
+                    
+                    if (currentDist > maxDist) break;
+                    continue; // Re-evaluate from peak
+                }
+
+                // Legitimate intersection with rNext
+                let b = 2 * r * Math.sin(theta);
+                let c = r * r - rNext * rNext;
+                let det = b * b - 4 * c;
+                let L = (-b + Math.sqrt(Math.max(0, det))) / 2;
+                
+                let dAlpha = Math.acos((r * r + rNext * rNext - L * L) / (2 * r * rNext));
+                
+                if (alpha * R + dAlpha * R > maxDist) {
+                    // Truncate to maxDist
+                    let L_max = (maxDist/R - alpha) * R; // approximation for small dAlpha
+                    // More precise L for maxDist (arc length)
+                    let dAlpha_target = maxDist / R - alpha;
+                    // r_target^2 = r^2 + L^2 + 2rL sin(theta)
+                    // We also have dAlpha relation. For small steps:
+                    let rTarget = Math.sqrt(r*r + L_max*L_max + 2*r*L_max*Math.sin(theta));
+                    
+                    alpha = maxDist / R;
+                    path.push({ x: maxDist, y: rTarget - R, r: rTarget });
+                    break;
+                }
+
+                alpha += dAlpha;
+                r = rNext;
+                z = r - R;
+                currentDist = alpha * R;
+
+                if (z <= 0) {
+                    path.push({ x: currentDist, y: 0, r: R });
+                    status = 'ground';
+                    break;
+                }
+                if (z > hLimit) {
+                    path.push({ x: currentDist, y: z, r: r });
+                    status = 'sky';
+                    break;
+                }
+
+                // Refraction at boundary
+                let n_old = n;
+                n = getRefractiveIndex(z, tAir, tWater, kSmooth);
+                // n_old * r * cos(theta_internal) = invariant
+                // n_new * r * cos(theta_external) = invariant
+                let cosThetaExt = invariant / (n * r);
+                if (cosThetaExt > 1.0) {
+                    // Total internal reflection at boundary (rare for atmosphere but possible)
+                    theta = -theta;
+                    n = n_old; // Stay in old layer properties
+                } else {
+                    theta = (goingUp ? 1 : -1) * Math.acos(cosThetaExt);
+                }
+
+                path.push({ x: currentDist, y: z, r: r });
+            }
+
+            const lastPoint = path[path.length - 1];
+            if (lastPoint.y <= 0) status = 'ground';
 
             if (status === 'miss') {
                 const finalPos = path[path.length - 1];
@@ -348,9 +513,10 @@
             // Draw Rays
             rays.forEach(ray => {
                 ctx.beginPath();
-                if (ray.status === 'hit-red') ctx.strokeStyle = 'rgba(255, 0, 0, 0.4)';
-                else if (ray.status === 'hit-blue') ctx.strokeStyle = 'rgba(0, 0, 255, 0.4)';
-                else ctx.strokeStyle = 'rgba(200, 200, 200, 0.2)';
+                if (ray.status === 'hit-red') ctx.strokeStyle = 'rgba(255, 0, 0, 0.6)';
+                else if (ray.status === 'hit-blue') ctx.strokeStyle = 'rgba(0, 0, 255, 0.6)';
+                else if (ray.status === 'ground') ctx.strokeStyle = 'rgba(139, 69, 19, 0.4)'; // Brown
+                else ctx.strokeStyle = 'rgba(135, 206, 235, 0.4)'; // Sky (Light Blue)
                 
                 ctx.lineWidth = 1;
                 ray.path.forEach((pos, i) => {
