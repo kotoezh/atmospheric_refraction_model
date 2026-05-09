@@ -165,6 +165,7 @@
                 <select id="algoType">
                     <option value="numerical">Numerical (Step-based)</option>
                     <option value="analytical">Analytical (Layered)</option>
+                    <option value="analytical_arc" selected>Analytical (Circular Arcs)</option>
                 </select>
             </div>
 
@@ -234,6 +235,8 @@
                 const theta0 = startAngle + i * angularStep;
                 if (algoType === 'numerical') {
                     rays.push(traceRayNumerical(theta0, hObs, dist, hObj, tAir, tWater, kSmooth, hLimit, sCube, stepSize));
+                } else if (algoType === 'analytical_arc') {
+                    rays.push(traceRayArc(theta0, hObs, dist, hObj, tAir, tWater, kSmooth, hLimit, sCube, layerDz));
                 } else {
                     rays.push(traceRayLayered(theta0, hObs, dist, hObj, tAir, tWater, kSmooth, hLimit, sCube, layerDz));
                 }
@@ -494,6 +497,138 @@
             if (status === 'miss' || status === 'reached') {
                 const finalPos = path[path.length - 1];
                 if (finalPos.x >= maxDist * 0.999) { // Ensure it actually reached the object
+                    if (finalPos.y >= 0 && finalPos.y <= hObj) {
+                        const cubeIndex = Math.floor(finalPos.y / sCube);
+                        status = (cubeIndex % 2 === 0) ? 'hit-red' : 'hit-blue';
+                    }
+                }
+            }
+
+            return { path, status, theta0 };
+        }
+
+        function traceRayArc(theta0, hObs, maxDist, hObj, tAir, tWater, kSmooth, hLimit, sCube, layerDz) {
+            let r = R + hObs;
+            let alpha = 0; 
+            let theta = theta0; 
+
+            let z = hObs;
+            
+            const nStart = getRefractiveIndex(hObs, tAir, tWater, kSmooth);
+            const invariant = nStart * r * Math.cos(theta0);
+
+            const path = [{ x: 0, y: hObs, r: r }];
+            let status = 'reached';
+            let currentDist = 0;
+            let goingUp = theta0 >= 0;
+
+            for (let step = 0; step < 10000; step++) {
+                let zNext;
+                if (goingUp) {
+                    zNext = Math.floor(z / layerDz + 1.00001) * layerDz;
+                } else {
+                    zNext = Math.ceil(z / layerDz - 1.00001) * layerDz;
+                }
+                let rNext = R + zNext;
+                
+                const n = getRefractiveIndex(z, tAir, tWater, kSmooth);
+                const dn_dz = (getRefractiveIndex(z + 0.01, tAir, tWater, kSmooth) - n) / 0.01;
+                
+                const k_rel = 1/r + (dn_dz / n) * Math.cos(theta);
+                const dr = rNext - r;
+                
+                const denominator = 1 + k_rel * dr;
+                const cosThetaNextSq = (Math.cos(theta) * Math.cos(theta)) / (denominator * denominator);
+                const sinSqThetaNext = 1 - cosThetaNextSq;
+
+                if (sinSqThetaNext < 0 || denominator < 0) {
+                    const dz_turn = (Math.cos(theta) - 1) / k_rel;
+                    const rPeak = r + dz_turn;
+                    
+                    const dx = Math.abs(theta / k_rel) * Math.cos(theta / 2);
+                    const dAlpha = dx / r;
+
+                    if (alpha * R + dAlpha * R > maxDist) {
+                        let ratio = (maxDist - alpha * R) / (dAlpha * R);
+                        let finalZ = z + (rPeak - R - z) * ratio;
+                        alpha = maxDist / R;
+                        path.push({ x: maxDist, y: finalZ, r: R + finalZ });
+                        break;
+                    }
+
+                    alpha += dAlpha;
+                    r = rPeak;
+                    z = r - R;
+                    theta = 0; 
+                    goingUp = !goingUp; 
+                    
+                    currentDist = alpha * R;
+                    if (z <= 0.001) { 
+                        path.push({ x: currentDist, y: 0, r: R });
+                        status = 'ground'; 
+                        break; 
+                    }
+                    path.push({ x: currentDist, y: z, r: r });
+                    
+                    if (currentDist > maxDist * 0.999) break; 
+                    continue; 
+                }
+
+                const thetaNext = (goingUp ? 1 : -1) * Math.asin(Math.sqrt(Math.max(0, sinSqThetaNext)));
+                
+                let dx;
+                if (Math.abs(k_rel) > 1e-8) {
+                    dx = Math.abs((theta - thetaNext) / k_rel) * Math.cos((theta + thetaNext) / 2);
+                } else {
+                    dx = Math.abs(dr / Math.tan((theta + thetaNext) / 2));
+                }
+                const dAlpha = dx / r;
+
+                if (alpha * R + dAlpha * R > maxDist) {
+                    let ratio = (maxDist - alpha * R) / (dAlpha * R);
+                    let finalZ = z + (rNext - R - z) * ratio;
+                    
+                    alpha = maxDist / R;
+                    path.push({ x: maxDist, y: finalZ, r: R + finalZ });
+                    break;
+                }
+
+                alpha += dAlpha;
+                r = rNext;
+                z = r - R;
+                
+                const nNextExact = getRefractiveIndex(z, tAir, tWater, kSmooth);
+                const cosThetaExact = invariant / (nNextExact * r);
+                
+                if (cosThetaExact >= 1) {
+                    theta = 0;
+                    goingUp = !goingUp;
+                } else {
+                    theta = (goingUp ? 1 : -1) * Math.acos(cosThetaExact);
+                }
+                
+                currentDist = alpha * R;
+
+                if (z <= 0.0001) {
+                    path.push({ x: currentDist, y: 0, r: R });
+                    status = 'ground';
+                    break;
+                }
+                if (z > hLimit) {
+                    path.push({ x: currentDist, y: z, r: r });
+                    status = 'sky';
+                    break;
+                }
+
+                path.push({ x: currentDist, y: z, r: r });
+            }
+
+            const lastPoint = path[path.length - 1];
+            if (lastPoint.y <= 0) status = 'ground';
+
+            if (status === 'miss' || status === 'reached') {
+                const finalPos = path[path.length - 1];
+                if (finalPos.x >= maxDist * 0.999) { 
                     if (finalPos.y >= 0 && finalPos.y <= hObj) {
                         const cubeIndex = Math.floor(finalPos.y / sCube);
                         status = (cubeIndex % 2 === 0) ? 'hit-red' : 'hit-blue';
