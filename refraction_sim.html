@@ -91,9 +91,9 @@
 
         .output-container {
             display: grid;
-            grid-template-columns: 1fr 120px 120px;
+            grid-template-columns: 1fr 170px 170px;
             gap: 20px;
-            height: 500px;
+            height: 750px;
         }
 
         .canvas-wrapper {
@@ -120,8 +120,8 @@
         }
 
         #observerView, #idealView {
-            width: 100px;
-            height: 400px;
+            width: 150px;
+            height: 650px;
             border: 1px solid #ccc;
             margin: auto;
         }
@@ -152,18 +152,30 @@
                 </div>
             </div>
 
-            <!-- Row 2: Temperature Profile -->
+            <!-- Row 2: Atmospheric Profile -->
             <div class="control-row">
-                <div class="row-title">Temperature Profile</div>
+                <div class="row-title">Atmospheric Profile</div>
+                <div class="control-group" title="Surface atmospheric pressure in hPa.">
+                    <label for="pSurf">Pressure (hPa)</label>
+                    <input type="number" id="pSurf" value="1013.25" step="1">
+                </div>
                 <div class="control-group" title="Ambient air temperature at higher altitudes in degrees Celsius.">
                     <label for="tAir">Air Temp (°C)</label>
                     <input type="number" id="tAir" value="22" step="0.1">
                 </div>
-                <div class="control-group" title="Temperature of the Earth's surface (water/ground) in degrees Celsius.">
+                <div class="control-group" title="Temperature of the Earth's surface in degrees Celsius.">
                     <label for="tWater">Surface Temp (°C)</label>
                     <input type="number" id="tWater" value="20" step="0.1">
                 </div>
-                <div class="control-group" title="Smoothing factor for the exponential temperature transition near the surface. Lower values mean a thicker inversion layer.">
+                <div class="control-group" title="Ambient relative humidity at higher altitudes in %.">
+                    <label for="rhAir">Air RH (%)</label>
+                    <input type="number" id="rhAir" value="50" step="1" min="0" max="100">
+                </div>
+                <div class="control-group" title="Relative humidity at the surface in %.">
+                    <label for="rhWater">Surface RH (%)</label>
+                    <input type="number" id="rhWater" value="100" step="1" min="0" max="100">
+                </div>
+                <div class="control-group" title="Smoothing factor for the exponential transition near the surface.">
                     <label for="kSmooth">Smoothing (K)</label>
                     <input type="number" id="kSmooth" value="0.2" step="0.01">
                 </div>
@@ -200,7 +212,7 @@
                 </div>
                 <div id="analyticalParams" class="control-group" title="Height of each atmospheric layer in meters.">
                     <label for="layerDz">Layer Height (m)</label>
-                    <input type="number" id="layerDz" value="0.01" step="0.1">
+                    <input type="number" id="layerDz" value="0.1" step="0.05">
                 </div>
             </div>
 
@@ -216,20 +228,19 @@
         <div class="canvas-wrapper">
             <div class="canvas-header">Observer View</div>
             <div style="flex-grow:1; display:flex; align-items:center; justify-content:center;">
-                <canvas id="observerView" width="10" height="100"></canvas>
+                <canvas id="observerView" width="150" height="1000"></canvas>
             </div>
         </div>
         <div class="canvas-wrapper">
             <div class="canvas-header">Ideal View (Vacuum)</div>
             <div style="flex-grow:1; display:flex; align-items:center; justify-content:center;">
-                <canvas id="idealView" width="10" height="100"></canvas>
+                <canvas id="idealView" width="150" height="1000"></canvas>
             </div>
         </div>
     </div>
 
     <script>
         const R = 6371000; // Earth radius in meters
-        const P = 1013.25; // Pressure in hPa
 
         const rayGraph = document.getElementById('rayGraph');
         const observerView = document.getElementById('observerView');
@@ -248,15 +259,25 @@
             }
         });
 
-        function getTemperature(z, tAir, tWater, kSmooth) {
-            // T(z) = T_air + (T_water - T_air) * e^(-k_smooth * z)
-            return tAir + (tWater - tAir) * Math.exp(-kSmooth * z);
+        function getAtmosphere(z, env) {
+            const T_C = env.tAir + (env.tWater - env.tAir) * Math.exp(-env.kSmooth * z);
+            const RH = env.rhAir + (env.rhWater - env.rhAir) * Math.exp(-env.kSmooth * z);
+            const T_K = T_C + 273.15;
+            
+            // Barometric formula for pressure
+            const P = env.pSurf * Math.exp(-0.03416 * z / (env.tAir + 273.15));
+            
+            // Vapor pressure (Magnus-Tetens)
+            const e_s = 6.112 * Math.exp((17.67 * T_C) / (T_C + 243.5));
+            const e = (RH / 100) * e_s;
+            
+            return { T_K, P, e };
         }
 
-        function getRefractiveIndex(z, tAir, tWater, kSmooth) {
-            const T = getTemperature(z, tAir, tWater, kSmooth);
-            // n(z) = 1 + 10^-6 * (77.6 * P / (T + 273.15))
-            return 1 + 1e-6 * (77.6 * P / (T + 273.15));
+        function getRefractiveIndex(z, env) {
+            const atm = getAtmosphere(z, env);
+            // Optical refractive index formula
+            return 1 + 1e-6 * ((77.6 * atm.P / atm.T_K) - (5.6 * atm.e / atm.T_K));
         }
 
         function simulate() {
@@ -267,9 +288,14 @@
             const fov = parseFloat(document.getElementById('fov').value) * Math.PI / 180;
             const rayCount = parseInt(document.getElementById('rayCount').value);
             const sCube = parseFloat(document.getElementById('sCube').value);
-            const tAir = parseFloat(document.getElementById('tAir').value);
-            const tWater = parseFloat(document.getElementById('tWater').value);
-            const kSmooth = parseFloat(document.getElementById('kSmooth').value);
+            const env = {
+                pSurf: parseFloat(document.getElementById('pSurf').value),
+                tAir: parseFloat(document.getElementById('tAir').value),
+                tWater: parseFloat(document.getElementById('tWater').value),
+                rhAir: parseFloat(document.getElementById('rhAir').value),
+                rhWater: parseFloat(document.getElementById('rhWater').value),
+                kSmooth: parseFloat(document.getElementById('kSmooth').value)
+            };
             const hLimit = parseFloat(document.getElementById('hLimit').value);
             const stepSize = parseFloat(document.getElementById('stepSize').value);
             const layerDz = parseFloat(document.getElementById('layerDz').value);
@@ -282,11 +308,11 @@
             for (let i = 0; i < rayCount; i++) {
                 const theta0 = startAngle + i * angularStep;
                 if (algoType === 'numerical') {
-                    rays.push(traceRayNumerical(theta0, hObs, dist, hObj, tAir, tWater, kSmooth, hLimit, sCube, stepSize));
+                    rays.push(traceRayNumerical(theta0, hObs, dist, hObj, env, hLimit, sCube, stepSize));
                 } else if (algoType === 'analytical_arc') {
-                    rays.push(traceRayArc(theta0, hObs, dist, hObj, tAir, tWater, kSmooth, hLimit, sCube, layerDz));
+                    rays.push(traceRayArc(theta0, hObs, dist, hObj, env, hLimit, sCube, layerDz));
                 } else {
-                    rays.push(traceRayLayered(theta0, hObs, dist, hObj, tAir, tWater, kSmooth, hLimit, sCube, layerDz));
+                    rays.push(traceRayLayered(theta0, hObs, dist, hObj, env, hLimit, sCube, layerDz));
                 }
             }
 
@@ -333,12 +359,12 @@
             }
         }
 
-        function traceRayNumerical(theta0, hObs, maxDist, hObj, tAir, tWater, kSmooth, hLimit, sCube, stepSize) {
+        function traceRayNumerical(theta0, hObs, maxDist, hObj, env, hLimit, sCube, stepSize) {
             let r = R + hObs;
             let alpha = 0; // angular distance
             let theta = theta0; // angle relative to local horizontal
 
-            const n0 = getRefractiveIndex(hObs, tAir, tWater, kSmooth);
+            const n0 = getRefractiveIndex(hObs, env);
             const invariant = n0 * r * Math.cos(theta0);
 
             // For stable theta calculation
@@ -352,8 +378,8 @@
             let goingUp = theta0 >= 0;
 
             for (let step = 0; step < 50000; step++) {
-                const n = getRefractiveIndex(r - R, tAir, tWater, kSmooth);
-                const dn_dz = (getRefractiveIndex(r - R + 0.01, tAir, tWater, kSmooth) - n) / 0.01;
+                const n = getRefractiveIndex(r - R, env);
+                const dn_dz = (getRefractiveIndex(r - R + 0.01, env) - n) / 0.01;
                 
                 // Relative curvature to Earth: kappa_rel = (1/n * dn/dr + 1/r) * cos(theta)
                 const kappaRel = (dn_dz / n + 1 / r) * Math.cos(theta);
@@ -393,7 +419,7 @@
                     break;
                 }
 
-                const nNext = getRefractiveIndex(z, tAir, tWater, kSmooth);
+                const nNext = getRefractiveIndex(z, env);
                 
                 // Stable theta calculation using Bouguer's Law relative to start
                 const drTotal = r - rStart;
@@ -427,13 +453,13 @@
             return { path, status, theta0 };
         }
 
-        function traceRayLayered(theta0, hObs, maxDist, hObj, tAir, tWater, kSmooth, hLimit, sCube, layerDz) {
+        function traceRayLayered(theta0, hObs, maxDist, hObj, env, hLimit, sCube, layerDz) {
             let r = R + hObs;
             let alpha = 0; 
             let theta = theta0; 
 
             let z = hObs;
-            const nStart = getRefractiveIndex(z, tAir, tWater, kSmooth);
+            const nStart = getRefractiveIndex(z, env);
             const rStart = r;
             const invariant = nStart * rStart * Math.cos(theta0);
             const sinHalfTheta0 = Math.sin(theta0 / 2);
@@ -521,7 +547,7 @@
 
                 // Refraction at boundary
                 let n_old = n;
-                n = getRefractiveIndex(z, tAir, tWater, kSmooth);
+                n = getRefractiveIndex(z, env);
                 
                 const drTotal = r - rStart;
                 const dnTotal = n - nStart;
@@ -555,14 +581,14 @@
             return { path, status, theta0 };
         }
 
-        function traceRayArc(theta0, hObs, maxDist, hObj, tAir, tWater, kSmooth, hLimit, sCube, layerDz) {
+        function traceRayArc(theta0, hObs, maxDist, hObj, env, hLimit, sCube, layerDz) {
             let r = R + hObs;
             let alpha = 0; 
             let theta = theta0; 
 
             let z = hObs;
             
-            const nStart = getRefractiveIndex(hObs, tAir, tWater, kSmooth);
+            const nStart = getRefractiveIndex(hObs, env);
             const invariant = nStart * r * Math.cos(theta0);
 
             const path = [{ x: 0, y: hObs, r: r }];
@@ -579,8 +605,8 @@
                 }
                 let rNext = R + zNext;
                 
-                const n = getRefractiveIndex(z, tAir, tWater, kSmooth);
-                const dn_dz = (getRefractiveIndex(z + 0.01, tAir, tWater, kSmooth) - n) / 0.01;
+                const n = getRefractiveIndex(z, env);
+                const dn_dz = (getRefractiveIndex(z + 0.01, env) - n) / 0.01;
                 
                 const k_rel = 1/r + (dn_dz / n) * Math.cos(theta);
                 const dr = rNext - r;
@@ -645,7 +671,7 @@
                 r = rNext;
                 z = r - R;
                 
-                const nNextExact = getRefractiveIndex(z, tAir, tWater, kSmooth);
+                const nNextExact = getRefractiveIndex(z, env);
                 const cosThetaExact = invariant / (nNextExact * r);
                 
                 if (cosThetaExact >= 1) {
